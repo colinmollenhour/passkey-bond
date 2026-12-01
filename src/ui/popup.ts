@@ -5,7 +5,7 @@
  */
 
 import type { StoredTotpEntry as PopupTotpEntry } from '../crypto/totp-store';
-import { issuerMatchesHost, linkedSites, siteOrigin } from '../utils/totp-sites';
+import { issuerMatch, linkedSites, siteOrigin, type IssuerMatch } from '../utils/totp-sites';
 import jsQR from 'jsqr';
 import { materialize, parseImport } from '../porting';
 import {
@@ -83,10 +83,11 @@ import { checkBackupPassword } from '../crypto/backup-format';
     if (!loginSite || entry.type !== 'totp') return 0;
     const sites = linkedSites(entry.sites);
     if (sites.includes(loginSite.origin)) return 2;
-    return sites.length === 0 &&
-      issuerMatchesHost(entry.issuer || entry.account || '', new URL(loginSite.origin).hostname)
-      ? 1
-      : 0;
+    return sites.length === 0 && siteIssuerMatch(entry, loginSite) ? 1 : 0;
+  }
+
+  function siteIssuerMatch(entry: PopupTotpEntry, site: LoginSite): IssuerMatch | null {
+    return issuerMatch(entry.issuer || entry.account || '', new URL(site.origin).hostname);
   }
 
   // DOM elements
@@ -1437,7 +1438,7 @@ import { checkBackupPassword } from '../crypto/backup-format';
     div.querySelector('.totp-site-button')?.addEventListener('click', () => {
       if (!site) return;
       if (rank === 2) void autofillTotp(entry.id, site);
-      else void saveSites(entry, [...sites, site.origin].join('\n'));
+      else void linkSuggestedSite(entry, site, sites);
     });
 
     const nextBtn = div.querySelector('.hotp-next') as HTMLButtonElement | null;
@@ -1464,6 +1465,27 @@ import { checkBackupPassword } from '../crypto/backup-format';
     });
 
     return div;
+  }
+
+  // An issuer that matches only by name ("GitHub") also matches lookalike
+  // domains (github.co), and a linked site gets one-click autofill, so the user
+  // confirms the full domain first. An issuer that names the domain does not ask.
+  async function linkSuggestedSite(
+    entry: PopupTotpEntry,
+    site: LoginSite,
+    sites: string[]
+  ): Promise<void> {
+    if (siteIssuerMatch(entry, site) === 'name') {
+      const issuer = entry.issuer || entry.account || '';
+      const confirmed = await showConfirmModal(
+        t('popupLinkSiteConfirmTitle', { host: site.host }),
+        t('popupLinkSiteConfirmMessage', { host: site.host, issuer }),
+        t('popupLinkSite'),
+        false
+      );
+      if (!confirmed) return;
+    }
+    await saveSites(entry, [...sites, site.origin].join('\n'));
   }
 
   async function saveSites(entry: PopupTotpEntry, input: string): Promise<void> {

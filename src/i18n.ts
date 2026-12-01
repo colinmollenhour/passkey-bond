@@ -168,6 +168,9 @@ const en: TranslationMap = {
   popupSuggestedSite: 'Suggested for {host}',
   popupAutofill: 'Autofill',
   popupLinkSite: 'Link site',
+  popupLinkSiteConfirmTitle: 'Link {host}?',
+  popupLinkSiteConfirmMessage:
+    'Check that {host} is the real site for {issuer}. Lookalike sites can use a similar name, and a linked site can autofill this code.',
   popupLinkedSites: 'Login sites (one HTTPS address per line)',
   popupAddSite: 'Add {host}',
   popupSaveSites: 'Save sites',
