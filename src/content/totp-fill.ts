@@ -27,7 +27,11 @@ export function fillTotpField(code: string): boolean {
             input.getAttribute('aria-label'),
             input.placeholder,
             ...Array.from(input.labels || [], (label) => label.textContent),
-          ].join(' ')
+          ]
+            .join(' ')
+            // Split camelCase names (otpCode, OTPInput) so the word boundaries match.
+            .replace(/([a-z\d])([A-Z])/g, '$1 $2')
+            .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
         )
       );
   const field =
