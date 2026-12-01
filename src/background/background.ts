@@ -1803,7 +1803,12 @@ class BackgroundService {
         await this.recordDeletions(
           passkeys
             .filter((entry) => !filtered.includes(entry))
-            .map(({ id }) => ({ kind: 'passkey', id, deletedAt: Date.now() }))
+            // Also cover a later revision from a device whose clock runs ahead.
+            .map(({ id, createdAt, updatedAt }) => ({
+              kind: 'passkey',
+              id,
+              deletedAt: Math.max(Date.now(), updatedAt ?? createdAt ?? 0),
+            }))
         );
         await this.savePasskeys(filtered);
         this.logSync('PASSKEY_DELETED', { credentialId });
@@ -1895,7 +1900,11 @@ class BackgroundService {
   private async handleClearVault(): Promise<unknown> {
     const deletedAt = Date.now();
     await this.recordDeletions([
-      ...(await this.loadPasskeys()).map(({ id }) => ({ kind: 'passkey' as const, id, deletedAt })),
+      ...(await this.loadPasskeys()).map(({ id, createdAt, updatedAt }) => ({
+        kind: 'passkey' as const,
+        id,
+        deletedAt: Math.max(deletedAt, updatedAt ?? createdAt ?? 0),
+      })),
       ...(await loadTotpEntries()).map(({ id, createdAt, updatedAt }) => ({
         kind: 'totp' as const,
         id,
