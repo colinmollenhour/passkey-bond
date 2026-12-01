@@ -8,6 +8,34 @@ entries use the old names. The format follows
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-01
+
+### Added
+
+- **2FA codes for the site you're on come first.** When the popup opens on a
+  login page, a code whose service name matches the site moves to the top,
+  marked "Suggested for" the site. A code with no service name is matched by
+  its account name.
+- **Link a code to its login sites and autofill it.** "Link site" saves the
+  current site with the code, and the code's details list its login sites
+  (one HTTPS address per line) for editing. On a linked site, "Autofill" puts
+  the current code into the page's code field. If no field is found, click
+  the code to copy it instead.
+- **Lookalike sites can't be linked in one click.** When a code's service
+  name ("GitHub") matches a site only by name, "Link site" first asks you to
+  check the site's full address, because a lookalike such as github.co has the
+  same name.
+
+### Changed
+
+- Sync checks that a relay answers before connecting to it. A relay that is
+  down is left until the next retry instead of failing the connection.
+
+### Fixed
+
+- Sync could bring back a deleted passkey or 2FA code that another device had
+  edited, if that device's clock ran ahead.
+
 ## [0.14.2] - 2026-11-25
 
 ### Changed
