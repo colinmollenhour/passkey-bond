@@ -19,6 +19,7 @@ import {
   NOSTR_EVENT_KIND,
 } from './protocol';
 import { legacyChainId } from './chain-keys';
+import type { RelayProbeResult } from './relay-probe';
 
 export { LEGACY_CLEANUP_KEY };
 export const NOSTR_DELETION_KIND = 5;
@@ -173,6 +174,14 @@ export interface LegacyCleanupOptions {
   relays: string[];
   timeoutMs?: number;
   log?: (message: string, data?: Record<string, unknown>) => void;
+  /**
+   * Checks a relay before its socket opens (see relay-probe.ts); its time
+   * counts against `timeoutMs`. The extension passes probeRelay. The mobile
+   * app does not: it has no Errors page to keep clean, and its WebView's CSP
+   * (connect-src 'self' wss:) blocks an HTTPS fetch to a relay, so a probe
+   * there would fail for every relay.
+   */
+  probe?: (url: string, timeoutMs: number) => Promise<RelayProbeResult>;
 }
 
 /**
@@ -199,13 +208,28 @@ export async function deleteLegacyEvents(options: LegacyCleanupOptions): Promise
   }
 }
 
-function deleteOnRelay(
+async function deleteOnRelay(
   url: string,
   privateKey: Uint8Array,
   pubkey: string,
   options: LegacyCleanupOptions,
   log: NonNullable<LegacyCleanupOptions['log']>
 ): Promise<boolean> {
+  const timeoutMs = options.timeoutMs ?? RELAY_TIMEOUT_MS;
+  const started = Date.now();
+  if (options.probe) {
+    const probe = await options.probe(url, Math.min(QUERY_TIMEOUT_MS, timeoutMs));
+    if (!probe.up) {
+      log('Legacy cleanup skipped unavailable relay', { relay: url, reason: probe.reason });
+      return false;
+    }
+  }
+  // The probe's time comes out of the timeout, which bounds the whole attempt.
+  const remainingMs = timeoutMs - (Date.now() - started);
+  if (remainingMs <= 0) {
+    log('Legacy cleanup timed out', { relay: url, accepted: false });
+    return false;
+  }
   return new Promise((resolve) => {
     const subId = `cleanup_${Date.now()}`;
     const listed: SignedEvent[] = [];
@@ -231,7 +255,7 @@ function deleteOnRelay(
     const timer = setTimeout(() => {
       log('Legacy cleanup timed out', { relay: url, accepted });
       finish();
-    }, options.timeoutMs ?? RELAY_TIMEOUT_MS);
+    }, remainingMs);
 
     // Sent once, when the relay has listed our v4 events or stopped answering.
     const requestDeletion = async () => {

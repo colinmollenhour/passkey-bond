@@ -11,6 +11,7 @@ import * as secp256k1 from '@noble/secp256k1';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { logger } from '../utils/logger';
+import { probeRelay, type RelayProbeResult } from './relay-probe';
 import { type SyncDeletion } from './merge';
 import { recordDeviceSighting } from './devices';
 import { deriveChainKeys, legacyChainId, wipeChainKeys, type ChainKeys } from './chain-keys';
@@ -190,6 +191,7 @@ export interface EncryptedPasskeyBundle {
 interface RelayConnection {
   url: string;
   ws: WebSocket | null;
+  probing: boolean;
   subId: string | null;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   reconnectDelay: number;
@@ -317,7 +319,12 @@ export class SyncService {
     const wsStateNames: RelayDebugState['state'][] = ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'];
     const relays: RelayDebugState[] = this.relayConnections.map((conn) => ({
       url: conn.url,
-      state: conn.ws ? wsStateNames[conn.ws.readyState] : 'DISCONNECTED',
+      // A relay being probed (see connectRelay) is on its way to a socket.
+      state: conn.ws
+        ? wsStateNames[conn.ws.readyState]
+        : conn.probing
+          ? 'CONNECTING'
+          : 'DISCONNECTED',
     }));
     return {
       chainId: this.chainId ? this.chainId.substring(0, 8) + '...' : null,
@@ -532,6 +539,7 @@ export class SyncService {
         seedHash,
         deviceId: deviceId!,
         relays: relayUrls,
+        probe: probeRelay,
         log: (message, data) => this.log('warn', 'cleanup', message, data),
       });
       this.log('info', 'cleanup', 'Requested deletion of v4 relay events', {
@@ -600,6 +608,7 @@ export class SyncService {
     this.relayConnections = urls.map((url) => ({
       url,
       ws: null,
+      probing: false,
       subId: null,
       reconnectTimer: null,
       reconnectDelay: RECONNECT_DELAY,
@@ -646,12 +655,42 @@ export class SyncService {
     if (!this.chainId) return; // Disconnected while a reconnect timer was pending
 
     if (
-      conn.ws &&
-      (conn.ws.readyState === WebSocket.OPEN || conn.ws.readyState === WebSocket.CONNECTING)
+      conn.probing ||
+      (conn.ws &&
+        (conn.ws.readyState === WebSocket.OPEN || conn.ws.readyState === WebSocket.CONNECTING))
     ) {
       return;
     }
 
+    // See relay-probe.ts: a refused handshake would land on Chrome's Errors page.
+    conn.probing = true;
+    void probeRelay(conn.url)
+      .catch(
+        (error: unknown): RelayProbeResult => ({
+          up: false,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      )
+      .then((probe) => {
+        conn.probing = false;
+        if (!this.chainId || !this.relayConnections.includes(conn)) return;
+        if (!probe.up) {
+          this.log('warn', 'ws', 'Relay unavailable, not connecting', {
+            relay: conn.url,
+            reason: probe.reason,
+          });
+          this.scheduleRelayReconnect(conn);
+          return;
+        }
+        this.openRelaySocket(conn);
+      })
+      .catch((error: unknown) => {
+        conn.probing = false;
+        this.log('error', 'ws', 'Relay connect failed', { relay: conn.url, error: String(error) });
+      });
+  }
+
+  private openRelaySocket(conn: RelayConnection): void {
     this.log('info', 'ws', 'Connecting to relay', { relay: conn.url });
 
     const timeoutId = setTimeout(() => {

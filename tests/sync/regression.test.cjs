@@ -45,7 +45,7 @@ function chainIdOf(seedHash) {
   return Buffer.from(id).toString('hex');
 }
 
-let browserCode, mobileCode, backgroundCode, storageCode, kdfCode, backupCode;
+let browserCode, mobileCode, backgroundCode, storageCode, kdfCode, backupCode, legacyCode;
 before(async () => {
   async function bundle(file, suffix, strip) {
     let contents = fs.readFileSync(file, 'utf8');
@@ -68,6 +68,7 @@ before(async () => {
     return result.outputFiles[0].text;
   }
   browserCode = await bundle('src/sync/sync-service.ts', '');
+  legacyCode = await bundle('src/sync/legacy-chain.ts', '');
   storageCode = await bundle('src/crypto/secure-storage.ts', '');
   kdfCode = await bundle('src/crypto/kdf.ts', '');
   backupCode = await bundle('src/crypto/backup-crypto.ts', '');
@@ -118,6 +119,9 @@ function env(code) {
       },
     },
     WebSocket: { OPEN: 1, CONNECTING: 0 },
+    // Relay probe (src/sync/relay-probe.ts): every relay is up unless a test says otherwise.
+    fetch: async () => ({ status: 200, body: null }),
+    AbortController,
     setTimeout: (fn, delay) => {
       const id = Symbol();
       timers.set(id, { fn, delay });
@@ -1503,7 +1507,7 @@ test('the per-passkey switch sets both flags, marks the choice and bumps the rev
   assert.ok(record.updatedAt > 5);
 });
 
-test('an unreachable relay is retried without a console error', () => {
+test('an unreachable relay is retried without a console error', async () => {
   const e = env(browserCode);
   const s = new e.api.SyncService();
   s.chainId = config.chainId;
@@ -1528,7 +1532,9 @@ test('an unreachable relay is retried without a console error', () => {
     reconnectTimer: null,
     reconnectDelay: 1000,
   };
+  s.relayConnections = [conn];
   s.connectRelay(conn);
+  await new Promise((resolve) => setImmediate(resolve));
   sockets[0].readyState = 3;
   sockets[0].onerror({ type: 'error' });
   sockets[0].onclose({ code: 1006, reason: '' });
@@ -1538,6 +1544,175 @@ test('an unreachable relay is retried without a console error', () => {
   const failure = s.getDebugLogs().find((entry) => entry.message === 'Relay connection failed');
   assert.equal(failure.level, 'warn');
   assert.equal(failure.data.relay, 'wss://down.example');
+});
+
+// Chrome lists a refused WebSocket handshake on the extension's Errors page,
+// so a relay that fails its HTTP probe gets no socket at all.
+test('a relay that fails its probe is retried without opening a socket', async () => {
+  const e = env(browserCode);
+  const s = new e.api.SyncService();
+  s.chainId = config.chainId;
+  const sockets = [];
+  e.context.WebSocket = class {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    constructor(url) {
+      sockets.push(url);
+    }
+  };
+  const probed = [];
+  e.context.fetch = async (url, init) => {
+    probed.push({ url, accept: init.headers.Accept });
+    return { status: 503, body: null };
+  };
+  const errors = [];
+  e.context.console = { ...console, error: (...args) => errors.push(args) };
+
+  const conn = {
+    url: 'wss://busy.example',
+    ws: null,
+    probing: false,
+    subId: null,
+    reconnectTimer: null,
+    reconnectDelay: 1000,
+  };
+  s.relayConnections = [conn];
+  s.connectRelay(conn);
+  s.connectRelay(conn); // A second call while probing is a no-op
+  assert.equal(s.getDebugInfo().relays[0].state, 'CONNECTING');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(probed, [{ url: 'https://busy.example', accept: 'application/nostr+json' }]);
+  assert.deepEqual(sockets, []);
+  assert.deepEqual(errors, []);
+  assert.equal(conn.probing, false);
+  assert.ok(conn.reconnectTimer, 'the relay is retried');
+  const skipped = s
+    .getDebugLogs()
+    .find((entry) => entry.message === 'Relay unavailable, not connecting');
+  assert.equal(skipped.level, 'warn');
+  assert.equal(skipped.data.reason, 'HTTP 503');
+
+  // Once the relay recovers, the retry opens a socket.
+  e.context.fetch = async () => ({ status: 200, body: null });
+  for (const [id, t] of [...e.timers]) {
+    if (t.delay === 1000) {
+      e.timers.delete(id);
+      t.fn();
+    }
+  }
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(sockets, ['wss://busy.example']);
+});
+
+test('a probe that throws still frees the relay for a retry', async () => {
+  const e = env(browserCode);
+  const s = new e.api.SyncService();
+  s.chainId = config.chainId;
+  e.context.AbortController = undefined; // probeRelay rejects before its fetch
+  const conn = {
+    url: 'wss://broken.example',
+    ws: null,
+    probing: false,
+    subId: null,
+    reconnectTimer: null,
+    reconnectDelay: 1000,
+  };
+  s.relayConnections = [conn];
+  s.connectRelay(conn);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(conn.probing, false);
+  assert.ok(conn.reconnectTimer, 'the relay is retried');
+});
+
+// The extension probes each relay before its cleanup socket (see
+// relay-probe.ts). The mobile app passes no probe: its WebView's CSP blocks an
+// HTTPS fetch to a relay, so a probe there would skip every relay.
+function legacyCleanupEnv() {
+  const e = env(legacyCode);
+  const opened = [];
+  e.context.WebSocket = class {
+    constructor(url) {
+      opened.push(url);
+    }
+    send() {}
+    close() {
+      this.onclose?.();
+    }
+  };
+  const fetched = [];
+  e.context.fetch = async (url) => {
+    fetched.push(url);
+    throw new TypeError('Failed to fetch');
+  };
+  return { ...e, opened, fetched };
+}
+
+async function waitFor(condition) {
+  for (let i = 0; i < 500 && !condition(); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.ok(condition());
+}
+
+function fireTimers(e) {
+  for (const [id, t] of [...e.timers]) {
+    e.timers.delete(id);
+    t.fn();
+  }
+}
+
+test('the legacy cleanup skips a relay that fails its probe, and fetches nothing without one', async () => {
+  const e = legacyCleanupEnv();
+  const probed = [];
+  const logs = [];
+  const run = e.api.deleteLegacyEvents({
+    seedHash: config.seedHash,
+    deviceId: 'device',
+    relays: ['wss://down.example', 'wss://up.example'],
+    probe: async (url, timeoutMs) => {
+      probed.push([url, timeoutMs]);
+      return url === 'wss://down.example' ? { up: false, reason: 'HTTP 503' } : { up: true };
+    },
+    log: (message) => logs.push(message),
+  });
+  await waitFor(() => e.opened.length === 1);
+  fireTimers(e);
+  assert.equal(await run, 0);
+  assert.deepEqual(probed, [
+    ['wss://down.example', 5000],
+    ['wss://up.example', 5000],
+  ]);
+  assert.deepEqual(e.opened, ['wss://up.example']);
+  assert.ok(logs.includes('Legacy cleanup skipped unavailable relay'));
+
+  // The mobile app's call: no probe, straight to the socket.
+  const mobile = e.api.deleteLegacyEvents({
+    seedHash: config.seedHash,
+    deviceId: 'device',
+    relays: ['wss://relay.example'],
+  });
+  await waitFor(() => e.opened.length === 2);
+  fireTimers(e);
+  assert.equal(await mobile, 0);
+  assert.deepEqual(e.opened, ['wss://up.example', 'wss://relay.example']);
+  assert.deepEqual(e.fetched, []);
+});
+
+test('the legacy cleanup counts a slow probe against its timeout', async () => {
+  const e = legacyCleanupEnv();
+  const logs = [];
+  const accepted = await e.api.deleteLegacyEvents({
+    seedHash: config.seedHash,
+    deviceId: 'device',
+    relays: ['wss://slow.example'],
+    timeoutMs: 20,
+    probe: () => new Promise((resolve) => setTimeout(() => resolve({ up: true }), 40)),
+    log: (message) => logs.push(message),
+  });
+  assert.equal(accepted, 0);
+  assert.deepEqual(e.opened, []);
+  assert.ok(logs.includes('Legacy cleanup timed out'));
 });
 
 test('console output carries log data as text, not [object Object]', () => {
