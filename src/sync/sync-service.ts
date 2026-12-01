@@ -87,6 +87,8 @@ export interface SyncChain {
 // TOTP entry synced between devices (same shape as the local store, minus
 // sync metadata fields which get attached on the receiving side)
 export interface SyncTotpEntry {
+  sites?: string[];
+  updatedAt?: number;
   id: string;
   type: 'totp' | 'hotp';
   issuer: string;

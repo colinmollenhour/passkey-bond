@@ -26,6 +26,8 @@ export interface PortableOtp {
   id?: string;
   createdAt?: number;
   lastUsed?: number;
+  sites?: string[];
+  updatedAt?: number;
 }
 
 /**

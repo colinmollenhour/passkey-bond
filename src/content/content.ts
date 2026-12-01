@@ -8,6 +8,7 @@
 import { initI18n, t } from '../i18n';
 import { logger } from '../utils/logger';
 import { readPageIcon } from '../site-icons/page-capture';
+import { fillTotpField } from './totp-fill';
 import { describeFrame } from './frame';
 import { acceptsEs256 } from '../utils/algorithms';
 import { VaultDialogClient } from './vault-dialog-client';
@@ -638,10 +639,17 @@ class ContentScript {
    * Set up communication with background script
    */
   private setupBackgroundCommunication(): void {
-    // Listen for messages from background script
-    // Nothing here answers, so the channel is not held open: a sender that
-    // waits for a reply would otherwise wait until the page unloads.
-    chrome.runtime.onMessage.addListener((message) => {
+    chrome.runtime.onMessage.addListener((message, sender, respond) => {
+      if (message.type === 'FILL_TOTP_FIELD') {
+        const permitted =
+          sender.id === chrome.runtime.id &&
+          sender.url === chrome.runtime.getURL('popup.html') &&
+          window === window.top &&
+          window.origin === message.origin &&
+          location.protocol === 'https:';
+        respond({ filled: permitted && fillTotpField(message.code) });
+        return;
+      }
       this.handleBackgroundMessage(message);
     });
   }

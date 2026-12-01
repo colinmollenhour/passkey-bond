@@ -251,3 +251,72 @@ test('adds a 2FA code from a bare setup key once it has a name', async () => {
 test('renders the popup without console errors', () => {
   assert.deepEqual(consoleErrors, []);
 });
+
+test('suggests an existing code, links multiple sites, and fills only the active linked login', async () => {
+  await worker.evaluate(async () => {
+    const sample = {
+      type: 'totp',
+      secretB64: 'SGVsbG9Xb3JsZA==',
+      account: 'demo',
+      algorithm: 'SHA1',
+      digits: 6,
+      period: 30,
+      counter: 0,
+      createdAt: 1700000000000,
+    };
+    await chrome.storage.local.set({
+      totp_entries: [
+        ...Array.from({ length: 20 }, (_, i) => ({
+          ...sample,
+          id: `code-${i}`,
+          issuer: `Account ${i}`,
+        })),
+        { ...sample, id: 'test-site-code', issuer: 'HackerOne' },
+      ],
+    });
+  });
+  const site = await context.newPage();
+  await site.route('https://**.test/**', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<label>Verification code<input autocomplete="one-time-code"></label>',
+    })
+  );
+  await site.goto('https://login.hackerone.test/signin');
+  await site.bringToFront();
+  // The harness opens popup.html as a tab. Keep the login tab selected while
+  // reloading the extension page so chrome.tabs.query sees the real site.
+  await popup.reload();
+  const row = popup.locator('.totp-item').first();
+  await row.getByText('Suggested for login.hackerone.test').waitFor();
+  assert.equal(await row.locator('.totp-issuer').textContent(), 'HackerOne');
+  assert.equal(await row.getByRole('button', { name: 'Autofill' }).count(), 0);
+  await row.getByRole('button', { name: 'Link site' }).click();
+  const fill = row.getByRole('button', { name: 'Autofill' });
+  await fill.waitFor();
+  await row.locator('.expand-btn').click();
+  await row
+    .locator('.totp-sites-input')
+    .fill('https://login.hackerone.test\nhttps://sso.example.test/verify');
+  await row.getByRole('button', { name: 'Save sites' }).click();
+  await popup.getByText('Login sites saved', { exact: true }).waitFor();
+  await site.goto('https://sso.example.test/another-path');
+  await fill.click();
+  await popup.getByText('The active site changed. Reopen the popup.').waitFor();
+  assert.equal(await site.locator('input').inputValue(), '');
+  await popup.reload();
+  await row.getByText('Linked to sso.example.test').waitFor();
+  await site.locator('input').evaluate((el) => el.remove());
+  await fill.click();
+  await popup.getByText('Couldn’t fill a code field. Click the code to copy it.').waitFor();
+  await site.evaluate(() => {
+    document.body.innerHTML = '<input autocomplete="one-time-code">';
+    document
+      .querySelector('input')
+      .addEventListener('input', () => (document.body.dataset.filled = 'yes'));
+  });
+  await fill.click();
+  await site.locator('body[data-filled="yes"]').waitFor();
+  assert.match(await site.locator('input').inputValue(), /^\d{6}$/);
+  await site.close();
+});

@@ -154,6 +154,8 @@ function toStoredTotp(entry: PortableOtp): StoredTotpEntry {
     period: entry.period,
     counter: entry.counter,
     createdAt: entry.createdAt || Date.now(),
+    ...(entry.sites && { sites: entry.sites }),
+    ...(entry.updatedAt && { updatedAt: entry.updatedAt }),
     ...(entry.lastUsed && { lastUsed: entry.lastUsed }),
   };
 }

@@ -199,6 +199,8 @@ describe('the native backup format', () => {
           counter: 0,
           createdAt: 1750000000000,
           lastUsed: 1760000000000,
+          sites: ['https://github.com', 'https://login.example.org', 'broken'],
+          updatedAt: 1755000000000,
         },
       ],
     });
@@ -211,6 +213,8 @@ describe('the native backup format', () => {
     );
     expect(ready.totpEntries[0]).toMatchObject({
       id: 'totp-1',
+      sites: ['https://github.com', 'https://login.example.org'],
+      updatedAt: 1755000000000,
       createdAt: 1750000000000,
       lastUsed: 1760000000000,
     });

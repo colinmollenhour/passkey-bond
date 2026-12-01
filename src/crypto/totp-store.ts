@@ -25,6 +25,8 @@ export interface StoredTotpEntry {
   counter: number;
   createdAt: number;
   lastUsed?: number;
+  sites?: string[];
+  updatedAt?: number;
 }
 
 export const TOTP_STORAGE_KEY = 'totp_entries';

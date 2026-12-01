@@ -443,7 +443,7 @@ h3 {
 }
 
 /* Inactive (hidden) chip reads as muted/struck */
-.filter-chip:not(.active) {
+.filter-chip[aria-pressed="false"] {
   opacity: 0.55;
 }
 
@@ -2366,4 +2366,37 @@ html.in-window .unlock-card {
   font-size: 12px;
   line-height: 1.45;
   color: var(--text);
+}
+
+.totp-site-action,
+.totp-site-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.totp-site-action {
+  justify-content: space-between;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+}
+
+.totp-site-action button,
+.totp-site-actions button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.totp-sites-input {
+  width: 100%;
+  resize: vertical;
+  color: var(--text);
+  background: var(--bg-elev);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  padding: 6px;
+  font: inherit;
 }

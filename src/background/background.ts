@@ -100,6 +100,7 @@ import {
 import { serializeClientData } from './client-data';
 import { acceptsEs256 } from '../utils/algorithms';
 import { isRpIdValidForHost } from '../utils/rp-id';
+import { linkedSites } from '../utils/totp-sites';
 import { hasStringId, wellFormedRecords } from '../utils/records';
 import { DIALOG_MESSAGES, isVaultDialogSender } from '../utils/vault-dialog';
 import { DialogBroker } from './dialog-broker';
@@ -1003,6 +1004,7 @@ class BackgroundService {
       'ENCRYPT_BACKUP',
       'LIST_TOTP_ENTRIES',
       'ADD_TOTP_ENTRY',
+      'SET_TOTP_SITES',
       'DELETE_TOTP_ENTRY',
       'GENERATE_TOTP_CODE',
       'NEXT_HOTP_CODE',
@@ -1030,6 +1032,7 @@ class BackgroundService {
       'DELETE_PASSKEY',
       'SET_PASSKEY_BACKUP',
       'ADD_TOTP_ENTRY',
+      'SET_TOTP_SITES',
       'DELETE_TOTP_ENTRY',
       'IMPORT_VAULT',
       'CLEAR_VAULT',
@@ -1080,6 +1083,7 @@ class BackgroundService {
       'DELETE_PASSKEY',
       'SET_PASSKEY_BACKUP',
       'ADD_TOTP_ENTRY',
+      'SET_TOTP_SITES',
       'DELETE_TOTP_ENTRY',
       'GENERATE_TOTP_CODE',
       'NEXT_HOTP_CODE',
@@ -1132,6 +1136,8 @@ class BackgroundService {
         return this.handleListTotpEntries();
       case 'ADD_TOTP_ENTRY':
         return this.handleAddTotpEntry(payload || {});
+      case 'SET_TOTP_SITES':
+        return this.handleSetTotpSites(payload || {});
       case 'DELETE_TOTP_ENTRY':
         return this.handleDeleteTotpEntry(payload || {});
       case 'GENERATE_TOTP_CODE':
@@ -1989,6 +1995,24 @@ class BackgroundService {
     }
   }
 
+  private async handleSetTotpSites(payload: MessagePayload): Promise<unknown> {
+    const sites = linkedSites(payload.sites);
+    if (!Array.isArray(payload.sites) || sites.length !== payload.sites.length) {
+      return { success: false, error: 'Invalid site list' };
+    }
+    const entries = await loadTotpEntries();
+    const entry = entries.find((item) => item.id === payload.id && item.type === 'totp');
+    if (!entry) return { success: false, error: 'Entry not found' };
+    if (JSON.stringify(linkedSites(entry.sites)) !== JSON.stringify(payload.previousSites)) {
+      return { success: false, error: 'Linked sites changed. Refresh and try again.' };
+    }
+    entry.sites = sites;
+    entry.updatedAt = Math.max(Date.now(), (entry.updatedAt ?? entry.createdAt) + 1);
+    await saveTotpEntries(entries);
+    await this.noteVaultChange();
+    return { success: true };
+  }
+
   private async handleDeleteTotpEntry(payload: MessagePayload): Promise<unknown> {
     try {
       const id = payload.id as string;
@@ -2020,6 +2044,12 @@ class BackgroundService {
       const entry = entries.find((e) => e.id === id);
       if (!entry) return { success: false, error: 'Entry not found' };
 
+      if (
+        payload.fillOrigin !== undefined &&
+        (entry.type !== 'totp' || !linkedSites(entry.sites).includes(payload.fillOrigin as string))
+      ) {
+        return { success: false, error: 'This site is no longer linked to this code.' };
+      }
       const secret = entryToSecretBytes(entry);
       const code =
         entry.type === 'hotp'

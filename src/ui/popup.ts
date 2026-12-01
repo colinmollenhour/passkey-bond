@@ -4,6 +4,8 @@
  * Displays and manages stored passkeys with full export/import support
  */
 
+import type { StoredTotpEntry as PopupTotpEntry } from '../crypto/totp-store';
+import { issuerMatchesHost, linkedSites, siteOrigin } from '../utils/totp-sites';
 import jsQR from 'jsqr';
 import { materialize, parseImport } from '../porting';
 import {
@@ -57,17 +59,34 @@ import { checkBackupPassword } from '../crypto/backup-format';
     count?: number;
   }
 
-  interface PopupTotpEntry {
-    id: string;
-    type: 'totp' | 'hotp';
-    issuer: string;
-    account: string;
-    secretB64: string;
-    algorithm: 'SHA1' | 'SHA256' | 'SHA512';
-    digits: number;
-    period: number;
-    counter: number;
-    createdAt: number;
+  interface LoginSite {
+    tabId: number;
+    origin: string;
+    host: string;
+  }
+  let loginSite: LoginSite | null = null;
+
+  async function activeLoginSite(): Promise<LoginSite | null> {
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id === undefined || !tab.url) return null;
+      const url = new URL(tab.url);
+      return url.protocol === 'https:'
+        ? { tabId: tab.id, origin: url.origin, host: url.host }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function siteRank(entry: PopupTotpEntry): number {
+    if (!loginSite || entry.type !== 'totp') return 0;
+    const sites = linkedSites(entry.sites);
+    if (sites.includes(loginSite.origin)) return 2;
+    return sites.length === 0 &&
+      issuerMatchesHost(entry.issuer || '', new URL(loginSite.origin).hostname)
+      ? 1
+      : 0;
   }
 
   // DOM elements
@@ -743,10 +762,12 @@ import { checkBackupPassword } from '../crypto/backup-format';
       noResultsEl.hidden = true;
       vaultListEl.style.display = 'none';
 
-      const [passkeyResult, totpResult] = await Promise.all([
+      const [passkeyResult, totpResult, site] = await Promise.all([
         chrome.runtime.sendMessage({ type: 'LIST_PASSKEYS' }),
         chrome.runtime.sendMessage({ type: 'LIST_TOTP_ENTRIES' }),
+        activeLoginSite(),
       ]);
+      loginSite = site;
       if (!passkeyResult.success || !totpResult.success) {
         throw new Error(passkeyResult.error || totpResult.error || 'Failed to load vault');
       }
@@ -770,17 +791,19 @@ import { checkBackupPassword } from '../crypto/backup-format';
   function filterTotpEntries(entries: PopupTotpEntry[], query: string): PopupTotpEntry[] {
     const matched = query
       ? entries.filter((e) => {
-          const haystack = [e.issuer, e.account, e.type, e.algorithm]
+          const haystack = [e.issuer, e.account, e.type, e.algorithm, ...linkedSites(e.sites)]
             .filter(Boolean)
             .join(' ')
             .toLowerCase();
           return haystack.includes(query);
         })
       : [...entries];
-    return matched.sort((a, b) =>
-      (a.issuer || a.account || '')
-        .toLowerCase()
-        .localeCompare((b.issuer || b.account || '').toLowerCase())
+    return matched.sort(
+      (a, b) =>
+        siteRank(b) - siteRank(a) ||
+        (a.issuer || a.account || '')
+          .toLowerCase()
+          .localeCompare((b.issuer || b.account || '').toLowerCase())
     );
   }
 
@@ -1313,6 +1336,28 @@ import { checkBackupPassword } from '../crypto/backup-format';
         <span class="value ${valueClass}">${popupEscapeHtml(value)}</span>
       </div>`;
     const isHotp = entry.type === 'hotp';
+    const site = loginSite;
+    const rank = siteRank(entry);
+    const sites = linkedSites(entry.sites);
+    const siteAction =
+      site && rank
+        ? `
+      <div class="totp-site-action">
+        <span>${popupEscapeHtml(t(rank === 2 ? 'popupLinkedSite' : 'popupSuggestedSite', { host: site.host }))}</span>
+        <button type="button" class="filter-chip totp-site-button">${popupEscapeHtml(t(rank === 2 ? 'popupAutofill' : 'popupLinkSite'))}</button>
+      </div>`
+        : '';
+    const siteEditor = isHotp
+      ? ''
+      : `
+      <label class="totp-key-field">
+        <span>${popupEscapeHtml(t('popupLinkedSites'))}</span>
+        <textarea class="totp-sites-input" rows="2" placeholder="https://example.com" spellcheck="false">${popupEscapeHtml(sites.join('\n'))}</textarea>
+      </label>
+      <div class="totp-site-actions">
+        ${site && !sites.includes(site.origin) ? `<button type="button" class="filter-chip totp-use-site">${popupEscapeHtml(t('popupAddSite', { host: site.host }))}</button>` : ''}
+        <button type="button" class="filter-chip totp-save-sites">${popupEscapeHtml(t('popupSaveSites'))}</button>
+      </div>`;
     const periodRow = isHotp
       ? detailRow(t('popupTotpCounter'), String(entry.counter ?? 0), 'hotp-counter')
       : detailRow(t('popupTotpPeriod'), `${entry.period || 30}s`);
@@ -1346,7 +1391,7 @@ import { checkBackupPassword } from '../crypto/backup-format';
             ${accountLabel ? `<div class="totp-account">${popupEscapeHtml(accountLabel)}</div>` : ''}
           </div>
           <div class="totp-code-wrap">
-            <div class="totp-code" data-id="${popupEscapeHtml(entry.id)}" title="${popupEscapeHtml(t(isHotp ? 'popupHotpGetCode' : 'popupTotpClickToCopy'))}">••••••</div>
+            <button type="button" class="totp-code" data-id="${popupEscapeHtml(entry.id)}" title="${popupEscapeHtml(t(isHotp ? 'popupHotpGetCode' : 'popupTotpClickToCopy'))}">••••••</button>
             ${nextButton}
             <button class="expand-btn" title="${popupEscapeHtml(t('popupDetails'))}">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1357,6 +1402,7 @@ import { checkBackupPassword } from '../crypto/backup-format';
           </div>
         </div>
         ${progressTrack}
+        ${siteAction}
         <div class="passkey-details totp-details">
           ${entry.issuer ? detailRow(t('popupTotpIssuer'), entry.issuer) : ''}
           ${entry.account ? detailRow(t('popupTotpAccount'), entry.account) : ''}
@@ -1365,12 +1411,34 @@ import { checkBackupPassword } from '../crypto/backup-format';
           ${detailRow(t('popupTotpDigits'), String(entry.digits))}
           ${periodRow}
           ${detailRow(t('popupAdded'), dateStr)}
+          ${siteEditor}
         </div>
       </div>
     `;
 
     const codeEl = div.querySelector('.totp-code') as HTMLElement;
     codeEl.addEventListener('click', () => copyCodeToClipboard(entry, codeEl));
+
+    const editor = div.querySelector<HTMLTextAreaElement>('.totp-sites-input');
+    div.querySelector('.totp-save-sites')?.addEventListener('click', () => {
+      if (editor) void saveSites(entry, editor.value);
+    });
+    div.querySelector('.totp-use-site')?.addEventListener('click', () => {
+      if (editor && site) {
+        const lines = editor.value
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean);
+        if (!lines.some((line) => siteOrigin(line) === site.origin)) lines.push(site.origin);
+        editor.value = lines.join('\n');
+        editor.focus();
+      }
+    });
+    div.querySelector('.totp-site-button')?.addEventListener('click', () => {
+      if (!site) return;
+      if (rank === 2) void autofillTotp(entry.id, site);
+      else void saveSites(entry, [...sites, site.origin].join('\n'));
+    });
 
     const nextBtn = div.querySelector('.hotp-next') as HTMLButtonElement | null;
     nextBtn?.addEventListener('click', (e) => {
@@ -1396,6 +1464,67 @@ import { checkBackupPassword } from '../crypto/backup-format';
     });
 
     return div;
+  }
+
+  async function saveSites(entry: PopupTotpEntry, input: string): Promise<void> {
+    const origins = input
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map(siteOrigin);
+    if (origins.some((origin) => origin === null)) {
+      showNotification(t('popupInvalidSite'), 'error');
+      return;
+    }
+    try {
+      const result = await chrome.runtime.sendMessage({
+        type: 'SET_TOTP_SITES',
+        payload: {
+          id: entry.id,
+          previousSites: linkedSites(entry.sites),
+          sites: [...new Set(origins)],
+        },
+      });
+      if (!result?.success) throw new Error(result?.error || t('popupSaveSitesFailed'));
+      await loadVault();
+      showNotification(t('popupSitesSaved'));
+    } catch (error) {
+      showNotification(error instanceof Error ? error.message : t('popupSaveSitesFailed'), 'error');
+    }
+  }
+
+  async function autofillTotp(id: string, site: LoginSite): Promise<void> {
+    try {
+      const active = await activeLoginSite();
+      if (active?.tabId !== site.tabId || active.origin !== site.origin) {
+        showNotification(t('popupSiteChanged'), 'error');
+        return;
+      }
+      const result = await chrome.runtime.sendMessage({
+        type: 'GENERATE_TOTP_CODE',
+        payload: { id, fillOrigin: site.origin },
+      });
+      if (!result?.success) {
+        showNotification(result?.error || t('popupFillFailed'), 'error');
+        return;
+      }
+      const reply = await chrome.tabs.sendMessage(
+        site.tabId,
+        {
+          type: 'FILL_TOTP_FIELD',
+          origin: site.origin,
+          code: result.code,
+        },
+        { frameId: 0 }
+      );
+      if (reply?.filled) {
+        window.close();
+        return;
+      }
+    } catch {
+      // A restricted page or a tab that navigated may have no receiver.
+    }
+    showNotification(t('popupFillFailed'), 'error');
   }
 
   async function refreshTotpCodes(): Promise<void> {

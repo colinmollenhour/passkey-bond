@@ -9,6 +9,7 @@
 
 import { FormatParser, ParsedImport, PortableOtp, PortablePasskey, emptyImport } from '../types';
 import { CsvRow, csvHeaders, parseCsv, parseCsvGrid, toCsv } from '../csv';
+import { linkedSites } from '../../utils/totp-sites';
 import { makeOtp } from '../otp';
 import { base32Encode } from '../../crypto/totp';
 import { backupSourceOf, hasBackupFlags, normalizeBackupFlags } from '../../sync/backup-flags';
@@ -150,6 +151,8 @@ export const passkeyBondJson: FormatParser = {
           }),
           ...(nonEmptyString(entry.id) && { id: entry.id }),
           ...(positiveNumber(entry.createdAt) && { createdAt: entry.createdAt }),
+          ...(Array.isArray(entry.sites) && { sites: linkedSites(entry.sites) }),
+          ...(positiveNumber(entry.updatedAt) && { updatedAt: entry.updatedAt }),
           ...(positiveNumber(entry.lastUsed) && { lastUsed: entry.lastUsed }),
         });
       } catch (error) {
