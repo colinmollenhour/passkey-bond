@@ -84,7 +84,7 @@ import { checkBackupPassword } from '../crypto/backup-format';
     const sites = linkedSites(entry.sites);
     if (sites.includes(loginSite.origin)) return 2;
     return sites.length === 0 &&
-      issuerMatchesHost(entry.issuer || '', new URL(loginSite.origin).hostname)
+      issuerMatchesHost(entry.issuer || entry.account || '', new URL(loginSite.origin).hostname)
       ? 1
       : 0;
   }

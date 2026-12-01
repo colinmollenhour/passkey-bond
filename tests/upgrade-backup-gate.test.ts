@@ -116,6 +116,12 @@ describe('the upgrade backup gate', () => {
     vault.totp = [{ ...TOTP_ENTRY }];
 
     expect(await send('GET_UPGRADE_BACKUP_STATUS')).toMatchObject({ required: true });
+    expect(
+      await send('SET_TOTP_SITES', { id: 'totp-1', sites: [], previousSites: [] })
+    ).toMatchObject({
+      success: false,
+      error: BLOCKED,
+    });
     expect(await send('DELETE_TOTP_ENTRY', { id: 'totp-1' })).toEqual({
       success: false,
       error: BLOCKED,
@@ -144,3 +150,26 @@ describe('the upgrade backup gate', () => {
     expect(await send('FACTORY_RESET')).toEqual({ success: true });
   });
 });
+
+it.each(['DELETE_TOTP_ENTRY', 'CLEAR_VAULT'])(
+  '%s covers the latest linked-site revision from a faster clock',
+  async (type) => {
+    const revision = Date.now() + 60000;
+    vault.totp = [{ ...TOTP_ENTRY, updatedAt: revision }];
+    await send('COMPLETE_UPGRADE_BACKUP');
+    expect(
+      await send('SET_TOTP_SITES', {
+        id: 'totp-1',
+        sites: ['https://example.com'],
+        previousSites: [],
+      })
+    ).toMatchObject({ success: true });
+    expect(vault.totp[0].updatedAt).toBe(revision + 1);
+    expect(await send(type, { id: 'totp-1' })).toMatchObject({ success: true });
+    expect(store.sync_deletions).toContainEqual({
+      id: 'totp-1',
+      kind: 'totp',
+      deletedAt: revision + 1,
+    });
+  }
+);

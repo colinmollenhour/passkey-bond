@@ -271,7 +271,7 @@ test('suggests an existing code, links multiple sites, and fills only the active
           id: `code-${i}`,
           issuer: `Account ${i}`,
         })),
-        { ...sample, id: 'test-site-code', issuer: 'HackerOne' },
+        { ...sample, id: 'test-site-code', issuer: '', account: 'HackerOne' },
       ],
     });
   });

@@ -1896,7 +1896,11 @@ class BackgroundService {
     const deletedAt = Date.now();
     await this.recordDeletions([
       ...(await this.loadPasskeys()).map(({ id }) => ({ kind: 'passkey' as const, id, deletedAt })),
-      ...(await loadTotpEntries()).map(({ id }) => ({ kind: 'totp' as const, id, deletedAt })),
+      ...(await loadTotpEntries()).map(({ id, createdAt, updatedAt }) => ({
+        kind: 'totp' as const,
+        id,
+        deletedAt: Math.max(deletedAt, updatedAt ?? createdAt ?? 0),
+      })),
     ]);
     await this.savePasskeys([]);
     await saveTotpEntries([]);
@@ -2017,10 +2021,12 @@ class BackgroundService {
     try {
       const id = payload.id as string;
       if (!id) return { success: false, error: 'Missing id' };
-      if (!(await loadTotpEntries()).some((entry) => entry.id === id)) {
+      const entry = (await loadTotpEntries()).find((item) => item.id === id);
+      if (!entry) {
         return { success: false, error: 'Entry not found' };
       }
-      await this.recordDeletions([{ kind: 'totp', id, deletedAt: Date.now() }]);
+      const deletedAt = Math.max(Date.now(), entry.updatedAt ?? entry.createdAt ?? 0);
+      await this.recordDeletions([{ kind: 'totp', id, deletedAt }]);
       const deleted = await deleteTotpEntryStore(id);
       if (!deleted) return { success: false, error: 'Entry not found' };
       this.logSync('TOTP_DELETED', { id });
